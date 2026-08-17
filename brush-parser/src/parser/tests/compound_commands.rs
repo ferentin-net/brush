@@ -551,16 +551,20 @@ fn parse_nested_parens_quickly() {
     // A `(` is tried as the start of an arithmetic command or group before it's read as anything
     // else. Unless each is read as arithmetic only once, a run of them takes time exponential in
     // its length.
+    //
+    // N.B. The runs stop short of `MAX_GRAMMAR_NESTING`, past which the grammar declines them
+    // before it reads them; see the tests in `nesting`. Some of them nest more than one level at
+    // a time.
     let peg = &super::parser_configs()[0];
 
     // Never closed.
     for (open, n) in [
-        ("(", 40),
-        ("( ", 40),
-        ("{ ((", 13),
-        ("for ((", 40),
-        ("[[ a =~ ((", 40),
-        ("[[ a =~ ( (", 40),
+        ("(", 30),
+        ("( ", 30),
+        ("{ ((", 10),
+        ("for ((", 15),
+        ("[[ a =~ ((", 15),
+        ("[[ a =~ ( (", 15),
     ] {
         let input = open.repeat(n);
         assert!(
@@ -573,7 +577,7 @@ fn parse_nested_parens_quickly() {
     }
 
     // Closed, but not arithmetic: read as nested subshells.
-    for (open, close, n) in [("(", ";:)", 40), ("( ", " )", 40), ("{ (( ", " )); }", 13)] {
+    for (open, close, n) in [("(", ";:)", 30), ("( ", " )", 30), ("{ (( ", " )); }", 10)] {
         let input = std::format!("{}:{}", open.repeat(n), close.repeat(n));
         assert!(super::parse_with_config(&input, peg).is_ok(), "for {input}");
     }
