@@ -136,7 +136,7 @@ repos:
   # .github/workflows/workflow-checks.yaml and is not redundant with it.
   # ---------------------------------------------------------------------------
   - repo: https://github.com/zizmorcore/zizmor-pre-commit
-    rev: c92afdf2c6ca336aaa8f39e2bd8d48f62dbd8e1f # frozen: v1.31.1
+    rev: c7d31dc612dffdd4d3b2f2b88b9660d3ab057ee8 # frozen: v1.33.1
     hooks:
       - id: zizmor
         alias: workflows
@@ -168,7 +168,7 @@ repos:
   # Cargo.toml or Cargo.lock is among the files.
   # ---------------------------------------------------------------------------
   - repo: https://github.com/EmbarkStudios/cargo-deny
-    rev: bca0dde53651ee946720e4540b5ce2610bec8f06 # frozen: 0.20.2
+    rev: adb895020813e70afbde054925a6686648deb0b5 # frozen: 0.22.1
     hooks:
       - id: cargo-deny
         alias: deps
@@ -183,7 +183,7 @@ repos:
   # hook would avoid it, but Dependabot skips those.
   # ---------------------------------------------------------------------------
   - repo: https://github.com/boidolr/ast-grep-pre-commit
-    rev: 13126a89e67880b0dac82cf40350abd2cfedd458 # frozen: 0.51.0
+    rev: c0d74f483c613beb32e530be5623c8608526ceb3 # frozen: 0.51.3
     hooks:
       - id: ast-grep
         alias: structure

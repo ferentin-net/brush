@@ -179,8 +179,13 @@ impl FcCommand {
                 }
             });
 
-        // Resolve last index (default depends on mode and first_idx)
-        let default_last = if self.list { max_idx } else { first_idx };
+        // Resolve last index (default depends on mode and first_idx). Only -0
+        // is past max_idx, and by default it is listed alone.
+        let default_last = if self.list {
+            max_idx.max(first_idx)
+        } else {
+            first_idx
+        };
         let last_idx = self
             .last
             .as_ref()
@@ -195,12 +200,7 @@ impl FcCommand {
             (first_idx, last_idx, false)
         };
 
-        // Clamp both indices to valid range
-        Ok((
-            first_idx.min(max_idx),
-            last_idx.min(max_idx),
-            force_reverse || self.reverse,
-        ))
+        Ok((first_idx, last_idx, force_reverse || self.reverse))
     }
 
     /// Resolves a position specifier (number or string prefix) to a history index.
@@ -214,11 +214,20 @@ impl FcCommand {
         history: &history::History,
         spec: &str,
     ) -> Result<usize, brush_core::Error> {
+        // Like bash, take only `-` as a sign: `+N` is a string prefix.
+        if spec.starts_with('+') {
+            return Self::find_command_by_prefix(history, spec);
+        }
+
         // Try to parse it as a number. If it's not parseable, then we need to assume
         // it's a string prefix we need to search for.
-        let Ok(num) = spec.parse::<i64>() else {
+        let num = match spec.parse::<i64>() {
+            Ok(num) => num,
+            // A number too large for i64 is still a number, and past either end anyway.
+            Err(e) if *e.kind() == std::num::IntErrorKind::PosOverflow => i64::MAX,
+            Err(e) if *e.kind() == std::num::IntErrorKind::NegOverflow => i64::MIN,
             // Not a number, treat as string prefix
-            return Self::find_command_by_prefix(history, spec);
+            Err(_) => return Self::find_command_by_prefix(history, spec),
         };
 
         let effective_count = effective_history_count(history);
@@ -226,6 +235,8 @@ impl FcCommand {
         #[expect(clippy::cast_sign_loss)]
         #[expect(clippy::cast_possible_truncation)]
         let result = match num.cmp(&0) {
+            // -0 is the current command: the fc command itself.
+            std::cmp::Ordering::Equal if spec.starts_with('-') => effective_count,
             std::cmp::Ordering::Equal => {
                 // 0 means -1 for listing (relative to effective count)
                 effective_count.saturating_sub(1)
@@ -242,7 +253,7 @@ impl FcCommand {
             }
             std::cmp::Ordering::Less => {
                 // Negative: offset from end (relative to effective count)
-                let offset = (-num) as usize;
+                let offset = usize::try_from(num.unsigned_abs()).unwrap_or(usize::MAX);
                 effective_count.saturating_sub(offset)
             }
         };
@@ -262,6 +273,12 @@ impl FcCommand {
         spec: &str,
     ) -> Result<String, brush_core::Error> {
         let idx = Self::resolve_position(history, spec)?;
+
+        // The fc command itself (-0) can't be re-executed.
+        if idx >= effective_history_count(history) {
+            return Err(error::ErrorKind::HistoryItemNotFound.into());
+        }
+
         history
             .get(idx)
             .map(|item| item.command_line.clone())

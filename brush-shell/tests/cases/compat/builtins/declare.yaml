@@ -172,6 +172,78 @@ cases:
       echo "STAR: ${arr[*]}"
       echo "AT: ${arr[*]}"
 
+  - name: "declare -a keeps an unset variable unset"
+    stdin: |
+      declare v
+      declare -a v
+      declare -p v
+      declare -a w
+      declare -a w+=(a b)
+      declare -p w
+
+  - name: "declare -a refuses readonly and associative variables"
+    ignore_stderr: true
+    stdin: |
+      readonly r=1
+      declare -a r
+      echo "status: $?"
+      declare -ra ra=(1)
+      declare -a ra
+      echo "status: $?"
+      declare -A m
+      declare -a m+=x
+      echo "status: $?"
+      declare -p r ra m
+
+  - name: "declare -a keeps a dynamic variable's value"
+    known_failure: true # TODO(dynamic): the indexed-array conversion can't see through a dynamic value, so it replaces it with an empty element zero and converts BASH_ALIASES
+    ignore_stderr: true
+    stdin: |
+      for name in DIRSTACK GROUPS; do
+        before=$(declare -p "$name")
+        declare -a "$name"
+        [[ $(declare -p "$name") == "$before" ]]
+        echo "$name unchanged: $?"
+      done
+      declare -a RANDOM
+      [[ ${RANDOM[0]} =~ ^[0-9]+$ ]]
+      echo "RANDOM is a number: $?"
+      alias sample=value
+      declare -a BASH_ALIASES
+      echo "status: $?"
+      declare -p BASH_ALIASES
+
+  - name: "declare reports a failing operand and goes on"
+    known_failure: true # TODO(declare): stops at the first operand it can't apply instead of going on to the next
+    ignore_stderr: true
+    stdin: |
+      readonly r=1
+      declare -a r o=2
+      echo "status: $?"
+      declare -A m=([k]=v)
+      declare -a m p=3
+      echo "status: $?"
+      declare -p o p
+
+  - name: "declare -A keeps an unset variable unset"
+    known_failure: true # TODO(declare): the associative-array conversion gives an unset value an empty element zero
+    stdin: |
+      declare v
+      declare -A v
+      declare -p v
+
+  - name: "declare -A refuses readonly and indexed variables"
+    known_failure: true # TODO(declare): the associative-array conversion converts a readonly or unset indexed variable and returns 0
+    ignore_stderr: true
+    stdin: |
+      readonly r=1
+      declare -A r
+      echo "status: $?"
+      declare -a i
+      declare -A i
+      echo "status: $?"
+      declare -p r i
+
   - name: "Declare and export variable"
     stdin: |
       declare -x myexportedvar="exported variable"
@@ -339,6 +411,22 @@ cases:
       declare -f f
       g() { [[ -n x ]] |& cat; }
       declare -f g
+
+  - name: "Displaying a function with a quoted here-document delimiter"
+    known_failure: true # Issue #1580: brush-parser's Display writes the closing delimiter with its
+                        # quotes (`'EOF'`) and indents the body and delimiter, so the printed
+                        # function doesn't read back
+    stdin: |
+      f() {
+        cat <<'EOF'
+      x $y
+      EOF
+      }
+      declare -f f
+      src=$(declare -f f)
+      unset -f f
+      eval "$src"
+      y=1 f
 
   - name: "Displaying a function with case patterns"
     stdin: |
@@ -1138,8 +1226,8 @@ cases:
       declare -t zztr=2
       declare -rt zzboth=3
       zzplain=4
-      echo "-r:"; declare -pr | grep zz | sort
-      echo "-t:"; declare -pt | grep zz | sort
+      echo "-r:"; declare -pr | grep -E '^declare -[^ ]+ zz' | sort
+      echo "-t:"; declare -pt | grep -E '^declare -[^ ]+ zz' | sort
 
   - name: "Display filtered by several attributes lists any that match"
     # A shell combines attribute filters as a union: `declare -rt` lists variables that are
@@ -1149,22 +1237,25 @@ cases:
       declare -r zzro=1
       declare -t zztr=2
       declare -rt zzboth=3
-      declare -prt | grep zz | sort
+      declare -prt | grep -E '^declare -[^ ]+ zz' | sort
 
   - name: "Display is not filtered by a plus attribute option"
     stdin: |
       declare -x zzex=1
       zzplain=2
-      declare +x | grep zz | sort
+      declare +x | grep -E '^zz[^ =]*=' | sort
 
   - name: "Display is filtered by -X, not +X, when both are given"
+    # Give PWD the fixture prefix to exercise filtering by variable name.
     stdin: |
+      mkdir zz-directory
+      cd zz-directory
       declare -x zzex=1
       declare -i zzint=2
       zzplain=3
-      declare -p -x +x | grep zz
-      declare -p +x -x | grep zz
-      declare -p -i +x | grep zz
+      declare -p -x +x | grep -E '^declare -[^ ]+ zz'
+      declare -p +x -x | grep -E '^declare -[^ ]+ zz'
+      declare -p -i +x | grep -E '^declare -[^ ]+ zz'
 
   - name: "Combining -a and -A is rejected"
     # A shell treats `-a` and `-A` together as an invalid option combination. brush accepts it and
@@ -1215,8 +1306,8 @@ cases:
       declare -A zzemptyA
       declare -a zzfull=(1)
       declare -A zzfullA=([k]=v)
-      echo "-a:"; declare -pa | grep zz | sort
-      echo "-A:"; declare -pA | grep zz | sort
+      echo "-a:"; declare -pa | grep -E '^declare -[^ ]+ zz' | sort
+      echo "-A:"; declare -pA | grep -E '^declare -[^ ]+ zz' | sort
 
   - name: "Declaration diagnostics name the builtin and quote the operand"
     known_failure: true # TODO: declare improvements required
@@ -1233,6 +1324,9 @@ cases:
       readonly 'bad-name3=1' 2>&1 | strip
       export -f nosuchfn 2>&1 | strip
       export 'e[0]=1' 2>&1 | strip
+      readonly ro=1; declare -a ro 2>&1 | strip
+      declare -A am; declare -a am 2>&1 | strip
+      declare -a ia=(1); declare -A ia 2>&1 | strip
 
   - name: "declare -fx exports a function"
     stdin: |

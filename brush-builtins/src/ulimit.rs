@@ -36,7 +36,9 @@ impl Virtual {
     fn get(self) -> std::io::Result<(u64, u64)> {
         match self {
             Self::Pipe => {
-                let lim = nix::unistd::PathconfVar::PIPE_BUF as u64 * 512;
+                let lim = nix::unistd::pathconf("/", nix::unistd::PathconfVar::PIPE_BUF)?
+                    .and_then(|bytes| u64::try_from(bytes).ok())
+                    .unwrap_or(rlimit::INFINITY);
                 Ok((lim, lim))
             }
             Self::VMem => rlimit::Resource::AS
@@ -236,14 +238,19 @@ impl ResourceDescription {
         }
     }
 
-    fn set(&self, set_hard: bool, value: LimitValue) -> std::io::Result<()> {
+    /// The limit `v` in the resource's unit, if it fits.
+    const fn scaled(&self, v: u64) -> Option<u64> {
+        v.checked_mul(self.unit.scale())
+    }
+
+    fn set(&self, set_hard: bool, value: &LimitValue) -> std::io::Result<()> {
         let (soft, hard) = self.resource.get()?;
         let value = match value {
             LimitValue::Soft => soft,
             LimitValue::Hard => hard,
             LimitValue::Unlimited => rlimit::INFINITY,
-            LimitValue::Value(v) => v * self.unit.scale(),
-            LimitValue::Unset => return Ok(()),
+            LimitValue::Value(v) => self.scaled(*v).ok_or(ErrorKind::InvalidInput)?,
+            LimitValue::Unset | LimitValue::Invalid(_) => return Ok(()),
         };
 
         if set_hard {
@@ -282,13 +289,15 @@ impl ResourceDescription {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum LimitValue {
     Unset,
     Unlimited,
     Soft,
     Hard,
     Value(u64),
+    /// Not a number; reported when the limit would be set, as bash does.
+    Invalid(String),
 }
 
 impl FromStr for LimitValue {
@@ -299,7 +308,8 @@ impl FromStr for LimitValue {
             "unlimited" => Self::Unlimited,
             "soft" => Self::Soft,
             "hard" => Self::Hard,
-            _ => Self::Value(s.parse()?),
+            _ if s.bytes().all(|b| b.is_ascii_digit()) => Self::Value(s.parse()?),
+            _ => Self::Invalid(s.to_owned()),
         };
         Ok(v)
     }
@@ -536,7 +546,26 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ULimitCommand {
         }
 
         for (resource, value) in resources_to_set {
-            resource.set(self.hard, value)?;
+            if let LimitValue::Invalid(value) = value {
+                writeln!(
+                    context.stderr(),
+                    "{}: {value}: invalid number",
+                    context.command_name
+                )?;
+                return Ok(ExecutionResult::general_error());
+            }
+            // As in bash, a limit out of range stops here; the ones set before it stay set.
+            if let LimitValue::Value(v) = value
+                && resource.scaled(v).is_none()
+            {
+                writeln!(
+                    context.stderr(),
+                    "{}: {v}: limit out of range",
+                    context.command_name
+                )?;
+                return Ok(ExecutionResult::general_error());
+            }
+            resource.set(self.hard, &value)?;
         }
 
         if resources_to_get.len() == 1 {

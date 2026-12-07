@@ -13,7 +13,7 @@ process down or hold the thread that parses it.
 
 ## What is changed
 
-`main` is upstream `9435534` plus four commits, all confined to `brush-parser`
+`main` is upstream `cb5e642` plus four commits, all confined to `brush-parser`
 except the CI change:
 
 | Commit | What it does | Upstream |
@@ -21,7 +21,7 @@ except the CI change:
 | `fix(parser): stop nested case clauses taking exponential time` | Each level of a nested `case` parsed the level below it twice when an item had no `;;`, so about 24 levels (330 bytes) of valid shell took more than 10 seconds. | [#1420](https://github.com/reubeno/brush/pull/1420) |
 | `fix(parser): bound the grammar's recursion depth` | Nesting between tokens had no bound, so 5,000 levels of brace groups, `if`, `case`, `[[ ! ]]` and more aborted on a stack overflow. Declines past 32 levels with `ParseError::NestingTooDeep`. | [#1420](https://github.com/reubeno/brush/pull/1420) |
 | `Cap CI artifact retention at 7 days` | Keeps this mirror's CI artifacts from filling the org's Actions storage. Mirror only. | never |
-| `Let a caller put a deadline on the word grammar` | `word::set_parse_deadline` and `word::parse_deadline_expired`. Bounds the word grammar's remaining superlinear shapes, such as `${x[a[a[...` and unmatched `{a,`, by time. Unarmed, the grammar is unchanged. | not yet offered |
+| `Let a caller put a deadline on the word grammar` | `word::set_parse_deadline` and `word::parse_deadline_expired`. Bounds the word grammar's remaining superlinear shapes, such as `${x[a[a[...` and unmatched `{a,`, by time, here-document bodies included. Unarmed, the grammar is unchanged. | not yet offered |
 
 Upstream has since fixed the rest of what this mirror used to carry:
 
@@ -35,24 +35,38 @@ Upstream has since fixed the rest of what this mirror used to carry:
   [#1407](https://github.com/reubeno/brush/pull/1407) removed that path, and
   those commits are no longer carried.
 
-The rebuild on `9435534` met two upstream changes to rules this set also
-edits, and kept both sides of each:
+The rebuild on `cb5e642` met one upstream change to a rule this set also
+edits, and two that need no change here:
 
-- `extended_test_expression`: upstream `2d7c912` reads an unquoted unary
-  operator in `[[ ]]` as the operator and adds `extended_unary_operand`; the
-  recursion bound replaces the recursive `!` with a counted run. The two sit
-  side by side.
-- `backquoted_char`: upstream
-  [#1421](https://github.com/reubeno/brush/pull/1421) removes a backslash only
-  before `$`, `` ` `` or `\`; the deadline wraps the rule's alternatives in
-  `in_time()`. Upstream's alternatives are now inside that wrapper.
+- `heredoc_word_piece`: upstream
+  [#1730](https://github.com/reubeno/brush/pull/1730) replaces the
+  here-document rules with double-quoted text rules shared with prompts and
+  nested words. The deadline check moves to their piece rule,
+  `quoted_text_piece`, so the grammar's own loop still passes a check.
+  `hostile_heredoc_bodies_return_near_the_deadline` covers the path. It
+  passes without that check too, because its bodies recurse through the
+  parameter rules, which check on their own.
+- `brace_expr`: upstream [#1714](https://github.com/reubeno/brush/pull/1714)
+  caches it, which makes runs of `{` polynomial. The deadline check stays at
+  its entry. Unmatched `{a,` still grows about quadratically, 76 ms at 1,000
+  in release.
+- Upstream [#1705](https://github.com/reubeno/brush/pull/1705) makes the
+  parser's error enums `#[non_exhaustive]`. `NestingTooDeep` is unaffected.
+
+The rebuild on `9435534` met two such changes and kept both sides of each:
+`extended_test_expression` (upstream `2d7c912` beside the recursion bound's
+counted run of `!`) and `backquoted_char` (upstream
+[#1421](https://github.com/reubeno/brush/pull/1421) inside the deadline's
+`in_time()` wrapper).
 
 Checked with the comparison below: on every script in
-`brush-shell/tests/cases` (3,418), every `[[ ]]` body of up to five tokens
-from `! -z -n a == =~ && || ( ) ]]` (177,155) and every backquote body of up
+`brush-shell/tests/cases` (3,653), every `[[ ]]` body of up to five tokens
+from `! -z -n a == =~ && || ( ) ]]` (177,155), every backquote body of up
 to six characters from ``\ $ ` a " `` and a space, bare and inside double
-quotes (111,974), the program `Debug` and every word's `Debug` are identical
-to upstream `9435534`.
+quotes (111,974), every here-document body of up to five characters from
+`$ { } ( ) [ " \ - a` and a newline, read alone (177,155) and of up to four
+inside `cat <<EOF` (16,104), the program `Debug` and every word's `Debug` are
+identical to upstream `cb5e642`, with the deadline unarmed and armed.
 
 ## Keeping up with upstream
 
