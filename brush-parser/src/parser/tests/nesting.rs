@@ -207,6 +207,29 @@ fn wide_input_is_not_mistaken_for_deep_input() {
 }
 
 #[test]
+fn unbalanced_groups_around_the_limit_are_not_accepted() {
+    // The rules for these groups read a `(` that is never closed as an ordinary token. One the
+    // limit declined must not be read so: it would hide the parenthesis that is missing.
+    let limit = MAX_GRAMMAR_NESTING as usize;
+
+    for depth in limit - 4..limit + 8 {
+        for (label, before, middle, close, after) in [
+            ("arithmetic parentheses", "", "1", ")", ""),
+            ("spaced arithmetic parentheses", "", "1", " )", ""),
+            ("regex groups", "[[ x =~ ", "a", ")", " ]]"),
+        ] {
+            let opened = "(".repeat(depth);
+            let closed = close.repeat(depth - 1);
+            let input = format!("{before}{opened}{middle}{closed}{after}");
+            assert!(
+                parse(&input).is_err(),
+                "expected {label} {depth} deep and one short to be declined: {input}"
+            );
+        }
+    }
+}
+
+#[test]
 fn nesting_error_points_at_the_offending_token() {
     let input = format!("{} true; {}", "{ ".repeat(64), "} ".repeat(64));
     let result = parse(&input);

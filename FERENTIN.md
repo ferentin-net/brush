@@ -13,12 +13,11 @@ process down or hold the thread that parses it.
 
 ## What is changed
 
-`main` is upstream `cb5e642` plus four commits, all confined to `brush-parser`
+`main` is upstream `4730fc3` plus three commits, all confined to `brush-parser`
 except the CI change:
 
 | Commit | What it does | Upstream |
 |---|---|---|
-| `fix(parser): stop nested case clauses taking exponential time` | Each level of a nested `case` parsed the level below it twice when an item had no `;;`, so about 24 levels (330 bytes) of valid shell took more than 10 seconds. | [#1420](https://github.com/reubeno/brush/pull/1420) |
 | `fix(parser): bound the grammar's recursion depth` | Nesting between tokens had no bound, so 5,000 levels of brace groups, `if`, `case`, `[[ ! ]]` and more aborted on a stack overflow. Declines past 32 levels with `ParseError::NestingTooDeep`. | [#1420](https://github.com/reubeno/brush/pull/1420) |
 | `Cap CI artifact retention at 7 days` | Keeps this mirror's CI artifacts from filling the org's Actions storage. Mirror only. | never |
 | `Let a caller put a deadline on the word grammar` | `word::set_parse_deadline` and `word::parse_deadline_expired`. Bounds the word grammar's remaining superlinear shapes, such as `${x[a[a[...` and unmatched `{a,`, by time, here-document bodies included. Unarmed, the grammar is unchanged. | not yet offered |
@@ -34,6 +33,25 @@ Upstream has since fixed the rest of what this mirror used to carry:
   and #5 here memoized: upstream
   [#1407](https://github.com/reubeno/brush/pull/1407) removed that path, and
   those commits are no longer carried.
+- The exponential time of nested `case` clauses with no `;;`, the other half of
+  our [#1420](https://github.com/reubeno/brush/pull/1420): upstream
+  [#1860](https://github.com/reubeno/brush/pull/1860) gives an item with and
+  without a terminator one alternative. It also caches the rules that read
+  nested parentheses, subscripts, `$((...))` and extglobs.
+
+The rebuild on `4730fc3` merged with no conflict, and needed two changes that a
+textual merge does not show:
+
+- `arithmetic_expression_piece` and `parenthesized_regex_word` read a `(` that
+  is never closed as an ordinary token. A `(` that the nesting limit declined
+  was read so too, and a run of parentheses just past the limit with one missing
+  was accepted. `group_past_the_bound` stops that, and
+  `unbalanced_groups_around_the_limit_are_not_accepted` fails without it.
+- Upstream's `parse_nested_parens_quickly` nests 40 deep, past
+  `MAX_GRAMMAR_NESTING`. Its runs are shortened to stay under the limit.
+
+No new rule needed a deadline check of its own. `substring_offset_text` recurses
+once for each `?`, and every step passes through `arithmetic_word_piece`.
 
 The rebuild on `cb5e642` met one upstream change to a rule this set also
 edits, and two that need no change here:
@@ -59,14 +77,23 @@ counted run of `!`) and `backquoted_char` (upstream
 [#1421](https://github.com/reubeno/brush/pull/1421) inside the deadline's
 `in_time()` wrapper).
 
-Checked with the comparison below: on every script in
-`brush-shell/tests/cases` (3,653), every `[[ ]]` body of up to five tokens
-from `! -z -n a == =~ && || ( ) ]]` (177,155), every backquote body of up
-to six characters from ``\ $ ` a " `` and a space, bare and inside double
-quotes (111,974), every here-document body of up to five characters from
-`$ { } ( ) [ " \ - a` and a newline, read alone (177,155) and of up to four
-inside `cat <<EOF` (16,104), the program `Debug` and every word's `Debug` are
-identical to upstream `cb5e642`, with the deadline unarmed and armed.
+Checked with the comparison below against upstream `4730fc3`, with the deadline
+unarmed and armed. The program `Debug` and `word::parse`'s `Debug` are identical
+on:
+
+- every script in `brush-shell/tests/cases` (3,739);
+- every `[[ ]]` body of up to five tokens from `! -z -n a == =~ && || ( ) ]]`
+  (177,155);
+- every backquote body of up to six characters from ``\ $ ` a " `` and a space,
+  bare and inside double quotes (111,972);
+- every here-document body of up to five characters from
+  `$ { } ( ) [ " \ - a` and a newline, read alone (177,155);
+- what upstream #1860 and #1874 changed: `case` (1,111,110), `for` (597,870),
+  runs of parentheses (299,592), `${x...}` (111,110), `$((...))` (66,429) and
+  what follows an assignment (111,110), each as every short token sequence.
+
+Around the nesting limit (41,680 inputs, 26 to 39 deep), 36,677 are identical
+and this set declines the other 5,003 with `NestingTooDeep`.
 
 ## Keeping up with upstream
 

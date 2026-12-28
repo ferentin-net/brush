@@ -210,13 +210,11 @@ peg::parser! {
             expected!("compound command")
 
         pub(crate) rule arithmetic_command() -> ast::ArithmeticCommand =
-            start:specific_operator("(") open:specific_operator("(") expr:arithmetic_expression() close:specific_operator(")") end:specific_operator(")") {?
+            start:arithmetic_open() expr:arithmetic_expression() close:specific_operator(")") end:specific_operator(")") {?
                 // As in bash, `((` and `))` only form an arithmetic command when each pair of
                 // parentheses touch. Otherwise (e.g., `( (cmd) )`) we decline, and the text is
                 // read as nested subshells instead.
-                if !locations_are_contiguous(start.location(), open.location())
-                    || !locations_are_contiguous(close.location(), end.location())
-                {
+                if !locations_are_contiguous(close.location(), end.location()) {
                     return Err("arithmetic command");
                 }
 
@@ -227,9 +225,24 @@ peg::parser! {
                 Ok(ast::ArithmeticCommand { expr, loc })
             }
 
+        // The `((` of an arithmetic command, yielding its first parenthesis. A pair that doesn't
+        // touch is declined here, before the expression is read; otherwise each of a run of nested
+        // subshells would be read as arithmetic to its end first.
+        rule arithmetic_open() -> &'input Token =
+            start:specific_operator("(") open:specific_operator("(") {?
+                if locations_are_contiguous(start.location(), open.location()) {
+                    Ok(start)
+                } else {
+                    Err("arithmetic command")
+                }
+            }
+
         pub(crate) rule arithmetic_expression() -> ast::UnexpandedArithmeticExpr =
             raw_expr:$(arithmetic_expression_piece()*) { ast::UnexpandedArithmeticExpr { value: raw_expr } }
 
+        // Cached: a `(` whose group isn't closed, or holds a `;`, is read again as an ordinary token.
+        // A run of them would otherwise take time exponential in its length.
+        #[cache]
         rule arithmetic_expression_piece() =
             // Allow a parenthesized expression (with matching opening and closing parens).
             // N.B. The contents recurse back into this rule once per parenthesis, so they
@@ -239,7 +252,7 @@ peg::parser! {
             // unexpected mismatched closing parenthesis. In the latter case, it may be that this really was never an
             // arithmetic expression in the first place and we need to backtrack and instead try parsing as a subshell
             // command instead.
-            !arithmetic_end() !specific_operator(")") [_] {}
+            !arithmetic_end() !specific_operator(")") !group_past_the_bound() [_] {}
 
         // The tokenizer reads `;;` as a single operator, so in the header of an arithmetic for
         // loop, an expression must also stop in front of `;;`.
@@ -280,13 +293,13 @@ peg::parser! {
             }
 
         rule for_clause() -> ast::ForClauseCommand =
-            s:specific_word("for") n:name() linebreak() _in() w:wordlist()? sequential_sep() d:do_group() {
+            s:specific_word("for") n:name() linebreak() _in() w:wordlist() sequential_sep() d:for_body() {
                 let start = s.location();
                 let end = &d.loc;
                 let loc = SourceSpan::within(start, end);
-                ast::ForClauseCommand { variable_name: n.to_owned(), values: w, body: d, loc }
+                ast::ForClauseCommand { variable_name: n.to_owned(), values: Some(w), body: d, loc }
             } /
-            s:specific_word("for") n:name() sequential_sep()? d:do_group() {
+            s:specific_word("for") n:name() d:(sequential_sep() d:for_body() { d } / d:do_group() { d }) {
                 let start = s.location();
                 let end = &d.loc;
                 let loc = SourceSpan::within(start, end);
@@ -301,7 +314,7 @@ peg::parser! {
                 condition:arithmetic_for_condition()
                 updater:arithmetic_for_expression()?
             specific_operator(")") specific_operator(")")
-            body:arithmetic_for_body() {
+            sequential_sep()? body:for_body() {
                 let start = s.location();
                 let end = &body.loc;
                 let loc = SourceSpan::within(start, end);
@@ -315,9 +328,11 @@ peg::parser! {
             specific_operator(";") condition:arithmetic_expression()? specific_operator(";") { condition } /
             specific_operator(";;") { Some(ast::UnexpandedArithmeticExpr { value: String::new() }) }
 
-        rule arithmetic_for_body() -> ast::DoGroupCommand =
-            sequential_sep()? body:do_group() { body } /
-            body:brace_group() { ast::DoGroupCommand { list: body.list, loc: body.loc } }
+        // N.B. Bash also takes the body of either kind of for loop in braces, instead of between
+        // `do` and `done`. That's a non-sh extension.
+        rule for_body() -> ast::DoGroupCommand =
+            do_group() /
+            non_posix_extensions_enabled() body:brace_group() { ast::DoGroupCommand { list: body.list, loc: body.loc } }
 
         rule extended_test_command() -> ast::ExtendedTestExprCommand =
             s:specific_word("[[") linebreak() expr:extended_test_expression() e:specific_word("]]") {
@@ -466,6 +481,9 @@ peg::parser! {
                 ast::Word::from(value)
             }
 
+        // Cached: in a parenthesized group, a `(` that isn't closed is read again as an ordinary
+        // token. A run of them would otherwise take time exponential in its length.
+        #[cache]
         rule regex_word_piece() =
             word() {} /
             specific_operator("|") {} /
@@ -478,7 +496,7 @@ peg::parser! {
 
         rule parenthesized_regex_word() =
             regex_word_piece() /
-            !specific_operator(")") !specific_operator("]]") [_]
+            !specific_operator(")") !specific_operator("]]") !group_past_the_bound() [_]
 
         rule name() -> &'input str =
             w:[Token::Word(_, _)] { w.to_str() }
@@ -487,49 +505,42 @@ peg::parser! {
             specific_word("in") { }
 
         rule wordlist() -> Vec<ast::Word> =
-            (w:word() { ast::Word::from(w) })+
+            (w:word() { ast::Word::from(w) })*
 
         pub(crate) rule case_clause() -> ast::CaseClauseCommand =
-            start:specific_word("case") w:word() linebreak() _in() linebreak() first_items:case_item()* last_item:case_item_ns()? end:specific_word("esac") {
-                let mut cases = first_items;
-
-                if let Some(last_item) = last_item {
-                    cases.push(last_item);
-                }
-
+            start:specific_word("case") w:word() linebreak() _in() linebreak() cases:case_item()* end:specific_word("esac") {
                 let loc = SourceSpan::within(start.location(), end.location());
                 ast::CaseClauseCommand { value: ast::Word::from(w), cases, loc }
             }
 
-        pub(crate) rule case_item_ns() -> ast::CaseItem =
-            b:case_item_body() linebreak() {
-                let (s, p, e, c) = b;
+        // N.B. An item with and without a terminator share one alternative. If they were tried in
+        // turn, the commands of the last item would be parsed twice, and so twice as often for each `case`
+        // around them.
+        pub(crate) rule case_item() -> ast::CaseItem =
+            s:case_item_start() p:pattern() close:specific_operator(")") linebreak() cmd:compound_list()? terminator:case_item_terminator() {
                 let start = s.map(Token::location).or_else(|| p.first().and_then(|w| w.loc.as_ref()));
-                let loc = match &c {
-                    Some(c) => maybe_location(start, c.location().as_ref()),
-                    None => maybe_location(start, Some(e.location())),
+                let (post_action, end) = match terminator {
+                    Some((post_action, loc)) => (post_action, Some(loc.clone())),
+                    None => (
+                        ast::CaseItemPostAction::ExitCase,
+                        cmd.as_ref().map_or_else(|| Some(close.location().clone()), SourceLocation::location),
+                    ),
                 };
 
-                ast::CaseItem { patterns: p, cmd: c, post_action: ast::CaseItemPostAction::ExitCase, loc }
+                let loc = maybe_location(start, end.as_ref());
+                ast::CaseItem { patterns: p, cmd, post_action, loc }
             }
 
-        pub(crate) rule case_item() -> ast::CaseItem =
-            b:case_item_body() linebreak() post_action:case_item_post_action() linebreak() {
-                let (s, p, _, c) = b;
-                let start = s.map(Token::location).or_else(|| p.first().and_then(|w| w.loc.as_ref()));
-                let end = Some(post_action.1);
-                let loc = maybe_location(start, end);
-                ast::CaseItem { patterns: p, cmd: c, post_action: post_action.0, loc }
-            }
+        // Only the last item, right before `esac`, can go without a terminator.
+        rule case_item_terminator() -> Option<(ast::CaseItemPostAction, &'input SourceSpan)> =
+            post_action:case_item_post_action() linebreak() { Some(post_action) } /
+            &specific_word("esac") { None }
 
-        // N.B. Cached because `case_clause` tries each item as `case_item` and then, if no
-        // terminator follows, as `case_item_ns`, and both begin with this. Without the
-        // cache the item's commands are parsed twice whenever the terminator is missing,
-        // and a nested `case` inside those commands does the same, so the work doubles
-        // with every level of nesting.
-        #[cache]
-        rule case_item_body() -> (Option<&'input Token>, Vec<ast::Word>, &'input Token, Option<ast::CompoundList>) =
-            s:specific_operator("(")? p:pattern() e:specific_operator(")") c:compound_list()? { (s, p, e, c) }
+        // The optional `(` of a case item. As in bash, where an item could start, the word `esac` ends
+        // the command instead; it's only a pattern after a `(` (or, further on, a `|`).
+        rule case_item_start() -> Option<&'input Token> =
+            s:specific_operator("(") { Some(s) } /
+            !specific_word("esac") { None }
 
         rule case_item_post_action() -> (ast::CaseItemPostAction, &'input SourceSpan)  =
             s:specific_operator(";;") {
@@ -677,8 +688,10 @@ peg::parser! {
         rule cmd_name() -> &'input Token =
             non_reserved_word()
 
+        // N.B. Reserved words aren't recognized after an assignment or redirection prefix, so the
+        // command name can be any word there (e.g. bash runs a command named `}` for `y=1 }`).
         rule cmd_word() -> &'input Token =
-            !assignment_word() w:non_reserved_word() { w }
+            !assignment_word() w:word() { w }
 
         rule cmd_prefix() -> ast::CommandPrefix =
             p:(
@@ -925,6 +938,16 @@ peg::parser! {
             saved:nesting_enter() v:r()? {?
                 nesting.restore(saved);
                 v.ok_or("nesting bounded rule")
+            }
+
+        /// Matches a `(` once the parse has run into the nesting limit.
+        ///
+        /// N.B. The rules that read a parenthesized group fall back to reading a `(` as an
+        /// ordinary token, for one that is never closed. A group the limit declined is not
+        /// that, and reading its `(` so would accept input whose parentheses don't balance.
+        rule group_past_the_bound() -> () =
+            &specific_operator("(") {?
+                if nesting.exceeded_at().is_some() { Ok(()) } else { Err("group past the nesting bound") }
             }
 
         /// Counts one level of grammar descent, failing if the input has nested
